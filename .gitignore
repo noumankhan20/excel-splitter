@@ -1,0 +1,60 @@
+# ==========================================
+# Excel Splitter - Git Ignore Rules
+# ==========================================
+
+# CRITICAL: Prevent confidential data leaks
+*.xlsx
+*.xls
+*.csv
+*.tsv
+*.xlsm
+
+# Output folders with generated Excel data
+BSC_IT_2025/
+output_pincodes/
+output_pincodess/
+pincodes_out_2/
+output_*/
+exports/
+temp_uploads/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+.venv/
+
+# Next.js / Node.js
+frontend/node_modules/
+node_modules/
+frontend/.next/
+.next/
+frontend/out/
+out/
+frontend/build/
+build/
+.npm
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# Environment variables
+.env
+.env*.local
+
+# IDE & OS files
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
