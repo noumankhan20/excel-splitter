@@ -2,7 +2,7 @@
 
 # ⚡ ExcelSplitter
 
-### *The 45-line Python script that turned 3 days of soul-crushing manual Excel work into 2.3 seconds of pure automation.*
+### *The Python tool that turned 3 days of soul-crushing manual Excel work into 2.3 seconds of pure automation.*
 
 <br/>
 
@@ -43,21 +43,20 @@ Because uploading confidential student names, roll numbers, and personal address
 
 ---
 
-## ⚡ The Solution: 45 Lines of Python
+## ⚡ The Solution: Python + Pandas
 
-Instead of wasting 3 days, this 45-line Python script reads the master spreadsheet, cleans dirty or corrupted pincodes, groups all records by pincode, and writes **488 independent, clean Excel files in 2.3 seconds**.
+Instead of wasting 3 days, this Python tool reads the master spreadsheet (Excel or CSV), cleans dirty or corrupted pincodes, groups all records by pincode, and writes **488 independent, clean Excel files in 2.3 seconds**.
 
 ### 🖥️ Live Terminal Output
 ```text
-📖 Reading 'T.Y. B.Sc. (I.T.) _13327.xlsx'...
-⚡ Splitting 13,327 rows by 'Pin' into 'BSC_IT_2025/'...
-  ✅ Wrote: BSC_IT_2025/data_400001.xlsx (124 records)
-  ✅ Wrote: BSC_IT_2025/data_400017.xlsx (84 records)
-  ✅ Wrote: BSC_IT_2025/data_400067.xlsx (192 records)
-  ... [485 more files generated] ...
-  ✅ Wrote: BSC_IT_2025/data_UNKNOWN.xlsx (18 records)
+$ python backend/cli.py --file "T.Y. B.Sc. (I.T.) _13327.xlsx" --column Pin --output BSC_IT_2025 --prefix students
 
-🎉 Done! Generated 488 files in 'BSC_IT_2025/' in 2.3s.
+📂 Reading: T.Y. B.Sc. (I.T.) _13327.xlsx...
+🎯 Splitting by column: 'Pin' (Mode: pincode)
+
+✅ Successfully processed 13327 rows!
+📁 Created 488 individual files in folder: 'BSC_IT_2025/'
+🎉 Done!
 ```
 
 ---
@@ -74,7 +73,7 @@ No bloated frameworks. No external cloud dependencies. Just clean, robust Python
 
 ## 📊 Benchmark: How Does It Compare?
 
-| Feature | Manual Excel | Online Web Converters | Paid Excel Add-ins | **ExcelSplitter (This Script)** |
+| Feature | Manual Excel | Online Web Converters | Paid Excel Add-ins | **ExcelSplitter** |
 | :--- | :---: | :---: | :---: | :---: |
 | **Speed (13,000 Rows)** | ~24 Hours | 30–60 Seconds | 5–10 Minutes | **⚡ 2.3 Seconds** |
 | **Data Privacy** | 100% Local | ❌ **High Risk (Cloud)** | 100% Local | **🔒 100% Offline / Local** |
@@ -140,12 +139,12 @@ Last week, our team had a 15,000-row Excel file that needed to be split into 400
 Doing this manually in Excel would take 3 full days of mind-numbing copy-pasting.
 Online SaaS tools were out of the question due to data privacy.
 
-So I wrote a 45-line Python script using Pandas.
+So I wrote a small Python tool using Pandas.
 
 Result:
 488 separate, perfectly formatted Excel files in 2.3 seconds.
 
-You don't need a 10,000-line codebase to create massive business value. Sometimes, 45 lines of clean Python is all it takes.
+You don't need a 10,000-line codebase to create massive business value. Sometimes, a small, focused Python tool is all it takes.
 
 Code is open-source on GitHub: [Your GitHub Repo Link]
 #python #datascience #automation #excel #productivity #opensource
