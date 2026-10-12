@@ -1,10 +1,10 @@
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-import json
+from urllib.parse import quote
 import uvicorn
 
-from core import inspect_excel, split_excel_to_folder, split_excel_to_zip
+from core import inspect_excel, safe_filename_part, split_excel_to_zip
 
 app = FastAPI(
     title="Excel Splitter API",
@@ -23,6 +23,23 @@ app.add_middleware(
 )
 
 
+async def read_upload(file: UploadFile) -> bytes:
+    """Reads an uploaded file, rejecting empty uploads with a 400."""
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    return content
+
+
+def attachment_header(filename: str) -> str:
+    """
+    Content-Disposition for a download. HTTP headers must be Latin-1, so non-ASCII
+    names go in the RFC 5987 filename* field, with an ASCII-only fallback.
+    """
+    ascii_name = filename.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename)}"
+
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "Excel Splitter Engine", "version": "1.0.0"}
@@ -38,12 +55,13 @@ async def inspect_file_endpoint(
     all column names, and a 5-row preview.
     """
     try:
-        content = await file.read()
-        if not content:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
+        content = await read_upload(file)
         metadata = inspect_excel(content, sheet_name=sheet_name)
         return {"filename": file.filename, **metadata}
+    except HTTPException:
+        raise
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to inspect file: {str(e)}")
 
@@ -62,7 +80,7 @@ async def split_to_zip_endpoint(
     an in-memory ZIP file containing all split Excel files.
     """
     try:
-        content = await file.read()
+        content = await read_upload(file)
         zip_buf, summary = split_excel_to_zip(
             file_bytes=content,
             sheet_name=sheet_name,
@@ -72,10 +90,10 @@ async def split_to_zip_endpoint(
             file_prefix=file_prefix,
         )
 
-        zip_filename = f"{file_prefix}_split_by_{column_name}.zip"
+        zip_filename = safe_filename_part(f"{file_prefix}_split_by_{column_name}") + ".zip"
 
         headers = {
-            "Content-Disposition": f'attachment; filename="{zip_filename}"',
+            "Content-Disposition": attachment_header(zip_filename),
             "X-Total-Files": str(summary["total_files_generated"]),
             "X-Total-Rows": str(summary["total_source_rows"]),
             "Access-Control-Expose-Headers": "Content-Disposition, X-Total-Files, X-Total-Rows",
@@ -86,42 +104,12 @@ async def split_to_zip_endpoint(
             media_type="application/x-zip-compressed",
             headers=headers,
         )
+    except HTTPException:
+        raise
     except ValueError as ve:
         raise HTTPException(status_code=400, detail=str(ve))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Split error: {str(e)}")
-
-
-@app.post("/api/split-local")
-async def split_to_local_folder_endpoint(
-    file: UploadFile = File(...),
-    column_name: str = Form(...),
-    output_dir: str = Form(...),
-    sheet_name: str = Form(None),
-    mode: str = Form("pincode"),
-    drop_empty: bool = Form(False),
-    file_prefix: str = Form("data"),
-):
-    """
-    Splits the spreadsheet and writes individual Excel files directly
-    into a local folder on the machine.
-    """
-    try:
-        content = await file.read()
-        summary = split_excel_to_folder(
-            file_bytes_or_path=content,
-            sheet_name=sheet_name,
-            column_name=column_name,
-            output_dir=output_dir,
-            mode=mode,
-            drop_empty=drop_empty,
-            file_prefix=file_prefix,
-        )
-        return {"success": True, **summary}
-    except ValueError as ve:
-        raise HTTPException(status_code=400, detail=str(ve))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Local export error: {str(e)}")
 
 
 if __name__ == "__main__":

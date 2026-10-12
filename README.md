@@ -62,63 +62,13 @@ Instead of wasting 3 days, this 45-line Python script reads the master spreadshe
 
 ---
 
-## 💻 The Complete Code (`split_excel.py`)
+## 💻 Where the Code Lives
 
 No bloated frameworks. No external cloud dependencies. Just clean, robust Python:
 
-```python
-import os, re, sys
-import pandas as pd
-
-def clean_key(val, is_pincode=True):
-    """Normalizes postal pincode to 6 digits or cleans general text for file naming."""
-    if pd.isna(val):
-        return "UNKNOWN"
-    s = str(val).strip()
-    if is_pincode:
-        digits = re.sub(r"\D", "", s)
-        return digits if len(digits) == 6 else "UNKNOWN"
-    return re.sub(r'[\\/*?:"<>|]', "_", s) or "UNKNOWN"
-
-def split_excel(file_path, column_name, output_dir="output_split", sheet_name=0, is_pincode=True):
-    """Splits a massive Excel sheet into separate workbooks based on unique column values."""
-    print(f"📖 Reading '{file_path}'...")
-    df = pd.read_excel(file_path, sheet_name=sheet_name, dtype=str)
-
-    # Case-insensitive column matching
-    cols = {str(col).strip().lower(): col for col in df.columns}
-    target = column_name.strip().lower()
-    if target not in cols:
-        print(f"❌ Column '{column_name}' not found! Available: {list(df.columns)}")
-        return
-
-    actual_col = cols[target]
-    df["_SPLIT_KEY"] = df[actual_col].apply(lambda v: clean_key(v, is_pincode=is_pincode))
-
-    os.makedirs(output_dir, exist_ok=True)
-    total_files = 0
-
-    print(f"⚡ Splitting {len(df):,} rows by '{actual_col}' into '{output_dir}/'...")
-    for key, group in df.groupby("_SPLIT_KEY"):
-        out_file = os.path.join(output_dir, f"data_{key}.xlsx")
-        group.drop(columns=["_SPLIT_KEY"]).to_excel(out_file, index=False)
-        print(f"  ✅ Wrote: {out_file} ({len(group)} records)")
-        total_files += 1
-
-    print(f"\n🎉 Done! Generated {total_files} files in '{output_dir}/'.")
-
-if __name__ == "__main__":
-    # Usage: python split_excel.py <file.xlsx> <column_name> <output_folder>
-    FILE = sys.argv[1] if len(sys.argv) > 1 else "input.xlsx"
-    COLUMN = sys.argv[2] if len(sys.argv) > 2 else "Pin"
-    OUTPUT = sys.argv[3] if len(sys.argv) > 3 else "output_split"
-
-    if not os.path.exists(FILE):
-        print(f"⚠️  Input file '{FILE}' not found.")
-        print("👉 Usage: python split_excel.py <path_to_excel_file> <column_name> <output_folder>")
-    else:
-        split_excel(FILE, COLUMN, output_dir=OUTPUT, is_pincode=True)
-```
+- **`backend/core.py`** is the engine. It reads the sheet (`.xlsx`, `.xls` or `.csv`), cleans the split column, groups the rows, and writes one workbook per group.
+- **`backend/cli.py`** runs that engine from the terminal.
+- **`backend/main.py`** serves the same engine to the web app below.
 
 ---
 
@@ -138,24 +88,26 @@ if __name__ == "__main__":
 
 ### 1. Install prerequisites
 ```bash
-pip install pandas openpyxl
+pip install -r backend/requirements.txt
 ```
 
 ### 2. Run the script on your file
 ```bash
 # General syntax:
-python split_excel.py <your_file.xlsx> <column_name> <output_folder>
+python backend/cli.py --file <your_file.xlsx> --column <column_name> --output <output_folder>
 
 # Examples:
 # Split by Pincode (Default)
-python split_excel.py students.xlsx Pin output_pincodes
+python backend/cli.py --file students.xlsx --column Pin --output output_pincodes --prefix students
 
 # Split by Department
-python split_excel.py company_roster.xlsx Department dept_files
+python backend/cli.py --file company_roster.xlsx --column Department --output dept_files --mode generic
 
 # Split by City / Region
-python split_excel.py sales_data.xlsx Region regional_reports
+python backend/cli.py --file sales_data.csv --column Region --output regional_reports --mode generic
 ```
+
+Other options: `--sheet <name>` picks a worksheet, and `--drop-empty` skips rows whose value is blank or invalid instead of collecting them in `<prefix>_UNKNOWN.xlsx`.
 
 ---
 

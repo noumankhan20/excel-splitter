@@ -39,6 +39,11 @@ def main():
 
     args = parser.parse_args()
 
+    # The messages below use emoji; Windows defaults to a code page that cannot
+    # encode them when output is redirected to a file or pipe
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+
     print(f"\n📂 Reading: {args.file}...")
     print(f"🎯 Splitting by column: '{args.column}' (Mode: {args.mode})")
 

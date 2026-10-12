@@ -1,9 +1,63 @@
+import csv
 import io
 import os
 import re
 import zipfile
 from typing import Any, Dict, List, Optional, Tuple, Union
 import pandas as pd
+
+# CSV files have no sheets; this name stands in for the single "sheet" they contain.
+CSV_SHEET_NAME = "CSV"
+
+
+def _is_excel_workbook(raw: bytes) -> bool:
+    """True for .xlsx (a ZIP archive) and .xls (an OLE2 compound document)."""
+    return raw.startswith(b"PK\x03\x04") or raw.startswith(b"\xd0\xcf\x11\xe0")
+
+
+def _read_csv(raw: bytes) -> pd.DataFrame:
+    """Reads CSV bytes with every cell as text, detecting encoding and delimiter."""
+    # Text files never contain NUL bytes; binary files (PDFs, images, ...) almost always do
+    if b"\x00" in raw[:65536]:
+        raise ValueError("This file is not an Excel workbook (.xlsx, .xls) or a CSV file.")
+
+    # Excel's "Save as CSV" writes UTF-8 with a BOM or the Windows-1252 code page
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            sample = raw[:65536].decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+
+    try:
+        delimiter = csv.Sniffer().sniff(sample, delimiters=",;\t|").delimiter
+    except csv.Error:
+        delimiter = ","
+
+    return pd.read_csv(io.BytesIO(raw), sep=delimiter, dtype=str, encoding=encoding)
+
+
+def _read_sheet(
+    file_source: Union[bytes, str], sheet_name: Optional[str]
+) -> Tuple[pd.DataFrame, List[str], str]:
+    """
+    Reads one sheet of an Excel workbook, or a whole CSV file, with every cell as text.
+    Returns the data, the available sheet names, and the name of the sheet actually read.
+    """
+    if isinstance(file_source, bytes):
+        raw = file_source
+    else:
+        with open(file_source, "rb") as f:
+            raw = f.read()
+
+    if not _is_excel_workbook(raw):
+        return _read_csv(raw), [CSV_SHEET_NAME], CSV_SHEET_NAME
+
+    excel_file = pd.ExcelFile(io.BytesIO(raw))
+    sheet_names = excel_file.sheet_names
+    selected_sheet = sheet_name if (sheet_name and sheet_name in sheet_names) else sheet_names[0]
+    df = pd.read_excel(excel_file, sheet_name=selected_sheet, dtype=str)
+    return df, sheet_names, selected_sheet
 
 
 def normalize_pincode(v: Any) -> Optional[str]:
@@ -15,42 +69,106 @@ def normalize_pincode(v: Any) -> Optional[str]:
     return s if len(s) == 6 else None
 
 
-def normalize_generic_key(v: Any) -> str:
-    """Normalizes any general column value into a safe filename-compatible string."""
+def normalize_generic_key(v: Any) -> Optional[str]:
+    """Trims a general column value; returns None when it is blank."""
     if pd.isna(v):
-        return "UNKNOWN"
+        return None
     s = str(v).strip()
     if not s or s.lower() in ("nan", "none", "null"):
-        return "UNKNOWN"
-    # Replace characters not allowed in file names
-    safe_name = re.sub(r'[\\/*?:"<>|]', "_", s)
-    return safe_name
+        return None
+    return s
+
+
+def safe_filename_part(s: str) -> str:
+    """Replaces characters that are not allowed in file names, including path separators."""
+    return re.sub(r'[\/*?:"<>|\x00-\x1f]', "_", s).strip(" .") or "_"
+
+
+def _assign_filenames(keys: List[Optional[str]], file_prefix: str) -> Dict[Optional[str], str]:
+    """
+    Gives each split key its own .xlsx filename. Blank/invalid rows (key None) always get
+    <prefix>_UNKNOWN.xlsx; any other key whose name is already taken, ignoring case
+    (Windows file names are case-insensitive), gets a numeric suffix.
+    """
+    prefix = safe_filename_part(file_prefix)
+    used = set()
+    names: Dict[Optional[str], str] = {}
+
+    # Blanks are named first so a real value of "UNKNOWN" cannot take their filename
+    for key in sorted(keys, key=lambda k: k is not None):
+        base = f"{prefix}_UNKNOWN" if key is None else f"{prefix}_{safe_filename_part(key)}"
+        name, n = f"{base}.xlsx", 2
+        while name.lower() in used:
+            name, n = f"{base}_{n}.xlsx", n + 1
+        used.add(name.lower())
+        names[key] = name
+    return names
+
+
+def _split_groups(
+    file_source: Union[bytes, str],
+    sheet_name: Optional[str],
+    column_name: str,
+    mode: str,
+    drop_empty: bool,
+    file_prefix: str,
+) -> Tuple[List[Tuple[str, Optional[str], pd.DataFrame]], Dict[str, Any]]:
+    """
+    Reads the sheet and groups its rows by the cleaned value of the split column.
+    Returns (filename, key, rows) per group, plus summary fields for the caller.
+    """
+    # Read the full dataset with string data type to preserve leading zeros
+    df, _, selected_sheet = _read_sheet(file_source, sheet_name)
+
+    # Find the target column safely (case-insensitive & whitespace-stripped)
+    cols_map = {str(col).strip().lower(): col for col in df.columns}
+    target_key = column_name.strip().lower()
+
+    if target_key not in cols_map:
+        raise ValueError(
+            f"Column '{column_name}' not found. Available columns: {list(df.columns)}"
+        )
+
+    actual_col = cols_map[target_key]
+
+    normalize = normalize_pincode if mode == "pincode" else normalize_generic_key
+    keys = df[actual_col].map(normalize)
+    if drop_empty:
+        df, keys = df[keys.notna()], keys[keys.notna()]
+
+    # Group on the cleaned value itself, so values that only differ after being made
+    # filename-safe (e.g. "A/B" and "A_B") stay separate; blanks form one group
+    grouped = [
+        (None if pd.isna(key) else key, group)
+        for key, group in df.groupby(keys, dropna=False, sort=True)
+    ]
+    filenames = _assign_filenames([key for key, _ in grouped], file_prefix)
+
+    groups = [(filenames[key], key, group) for key, group in grouped]
+    summary = {
+        "total_source_rows": len(df),
+        "total_files_generated": len(groups),
+        "split_column": str(actual_col),
+        "sheet_used": selected_sheet,
+    }
+    return groups, summary
 
 
 def inspect_excel(
     file_source: Union[bytes, str], sheet_name: Optional[str] = None
 ) -> Dict[str, Any]:
     """
-    Inspects an Excel or CSV file without loading everything into memory unnecessarily.
+    Inspects an Excel or CSV file.
     Returns available sheets, columns, row count, and a 5-row preview.
     """
-    buffer = io.BytesIO(file_source) if isinstance(file_source, bytes) else file_source
-
-    excel_file = pd.ExcelFile(buffer)
-    sheet_names = excel_file.sheet_names
-
-    selected_sheet = sheet_name if (sheet_name and sheet_name in sheet_names) else sheet_names[0]
-
-    # Read top rows and metadata for the selected sheet
-    df = pd.read_excel(excel_file, sheet_name=selected_sheet, nrows=5, dtype=str)
-    
-    # Read full sheet to get total row count
-    df_full = pd.read_excel(excel_file, sheet_name=selected_sheet, usecols=[0], dtype=str)
+    df_full, sheet_names, selected_sheet = _read_sheet(file_source, sheet_name)
     total_rows = len(df_full)
+    df = df_full.head(5)
 
-    # Sanitize preview for JSON serialization
-    preview_rows = df.fillna("").to_dict(orient="records")
+    # Preview rows are keyed by the same trimmed names returned in "columns"
     columns = [str(c).strip() for c in df.columns]
+    df.columns = columns
+    preview_rows = df.fillna("").to_dict(orient="records")
 
     return {
         "sheet_names": sheet_names,
@@ -73,70 +191,29 @@ def split_excel_to_zip(
     Splits an Excel sheet into multiple Excel files and packages them directly into
     an in-memory ZIP file for seamless browser download.
     """
-    buffer = io.BytesIO(file_bytes)
-    excel_file = pd.ExcelFile(buffer)
-    selected_sheet = sheet_name if (sheet_name and sheet_name in excel_file.sheet_names) else excel_file.sheet_names[0]
-
-    # Read the full dataset with string data type to preserve leading zeros
-    df = pd.read_excel(excel_file, sheet_name=selected_sheet, dtype=str)
-
-    # Find the target column safely (case-insensitive & whitespace-stripped)
-    cols_map = {str(col).strip().lower(): col for col in df.columns}
-    target_key = column_name.strip().lower()
-
-    if target_key not in cols_map:
-        raise ValueError(
-            f"Column '{column_name}' not found. Available columns: {list(df.columns)}"
-        )
-
-    actual_col = cols_map[target_key]
-
-    # Apply appropriate normalization
-    if mode == "pincode":
-        df["_SPLIT_KEY"] = df[actual_col].apply(normalize_pincode)
-        if drop_empty:
-            df = df[df["_SPLIT_KEY"].notna()]
-        else:
-            df["_SPLIT_KEY"] = df["_SPLIT_KEY"].fillna("UNKNOWN")
-    else:
-        df["_SPLIT_KEY"] = df[actual_col].apply(normalize_generic_key)
-        if drop_empty:
-            df = df[df["_SPLIT_KEY"] != "UNKNOWN"]
+    groups, summary = _split_groups(
+        file_bytes, sheet_name, column_name, mode, drop_empty, file_prefix
+    )
 
     # Package into an in-memory ZIP file
     zip_buffer = io.BytesIO()
     file_manifest: List[Dict[str, Any]] = []
 
     with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for split_value, group in df.groupby("_SPLIT_KEY"):
-            # Clean export dataframe
-            clean_df = group.drop(columns=["_SPLIT_KEY"])
-            
+        for filename, key, group in groups:
             # Write individual Excel to memory buffer
             out_excel_buf = io.BytesIO()
-            clean_df.to_excel(out_excel_buf, index=False, engine="openpyxl")
-            out_excel_buf.seek(0)
-
-            clean_filename = f"{file_prefix}_{split_value}.xlsx"
-            zf.writestr(clean_filename, out_excel_buf.read())
+            group.to_excel(out_excel_buf, index=False, engine="openpyxl")
+            zf.writestr(filename, out_excel_buf.getvalue())
 
             file_manifest.append({
-                "filename": clean_filename,
-                "key": str(split_value),
+                "filename": filename,
+                "key": key,
                 "record_count": len(group),
             })
 
     zip_buffer.seek(0)
-
-    summary = {
-        "total_source_rows": len(df),
-        "total_files_generated": len(file_manifest),
-        "split_column": str(actual_col),
-        "sheet_used": selected_sheet,
-        "files": file_manifest,
-    }
-
-    return zip_buffer, summary
+    return zip_buffer, {**summary, "files": file_manifest}
 
 
 def split_excel_to_folder(
@@ -151,51 +228,26 @@ def split_excel_to_folder(
     """
     Splits an Excel workbook directly into a local target directory on the computer.
     """
-    buffer = io.BytesIO(file_bytes_or_path) if isinstance(file_bytes_or_path, bytes) else file_bytes_or_path
-    excel_file = pd.ExcelFile(buffer)
-    selected_sheet = sheet_name if (sheet_name and sheet_name in excel_file.sheet_names) else excel_file.sheet_names[0]
-
-    df = pd.read_excel(excel_file, sheet_name=selected_sheet, dtype=str)
-
-    cols_map = {str(col).strip().lower(): col for col in df.columns}
-    target_key = column_name.strip().lower()
-
-    if target_key not in cols_map:
-        raise ValueError(f"Column '{column_name}' not found. Available: {list(df.columns)}")
-
-    actual_col = cols_map[target_key]
-
-    if mode == "pincode":
-        df["_SPLIT_KEY"] = df[actual_col].apply(normalize_pincode)
-        if drop_empty:
-            df = df[df["_SPLIT_KEY"].notna()]
-        else:
-            df["_SPLIT_KEY"] = df["_SPLIT_KEY"].fillna("UNKNOWN")
-    else:
-        df["_SPLIT_KEY"] = df[actual_col].apply(normalize_generic_key)
-        if drop_empty:
-            df = df[df["_SPLIT_KEY"] != "UNKNOWN"]
+    groups, summary = _split_groups(
+        file_bytes_or_path, sheet_name, column_name, mode, drop_empty, file_prefix
+    )
 
     os.makedirs(output_dir, exist_ok=True)
     file_manifest = []
 
-    for split_value, group in df.groupby("_SPLIT_KEY"):
-        clean_df = group.drop(columns=["_SPLIT_KEY"])
-        filename = f"{file_prefix}_{split_value}.xlsx"
+    for filename, key, group in groups:
         full_path = os.path.join(output_dir, filename)
-        clean_df.to_excel(full_path, index=False, engine="openpyxl")
+        group.to_excel(full_path, index=False, engine="openpyxl")
 
         file_manifest.append({
             "filename": filename,
             "filepath": full_path,
-            "key": str(split_value),
+            "key": key,
             "record_count": len(group),
         })
 
     return {
         "output_directory": output_dir,
-        "total_source_rows": len(df),
-        "total_files_generated": len(file_manifest),
-        "split_column": str(actual_col),
+        **summary,
         "files": file_manifest,
     }
